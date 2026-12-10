@@ -28,6 +28,28 @@ _PATCHED = False
 _ORIG = None
 
 
+def _keep_gallery_item(item):
+    """Carry an untouched gallery entry into the new gallery.
+
+    Newer reForge hands the gallery over as (PIL image, caption) tuples and ships
+    modules.txt2img._preserve_gallery_item for them; older Gradio builds pass
+    {"name": ...} dicts, which get the 1x1 placeholder that points at the saved file.
+    """
+    import modules.txt2img as txt2img
+
+    helper = getattr(txt2img, "_preserve_gallery_item", None)
+    if helper is not None:
+        return helper(item)
+
+    src = item[0] if isinstance(item, (tuple, list)) else item
+    name = src.get("name") if isinstance(src, dict) else getattr(src, "already_saved_as", None)
+    if not name:
+        return item
+    fake_image = Image.new(mode="RGB", size=(1, 1))
+    fake_image.already_saved_as = name.rsplit("?", 1)[0]
+    return fake_image
+
+
 def _run_upscale_with_resolved(
     id_task,
     request,
@@ -80,17 +102,13 @@ def _run_upscale_with_resolved(
     for i, image in enumerate(gallery):
         if i == gallery_index:
             if shared.opts.hires_button_gallery_inset:
-                fake_image = Image.new(mode="RGB", size=(1, 1))
-                fake_image.already_saved_as = image["name"].rsplit("?", 1)[0]
-                new_gallery.append(fake_image)
+                new_gallery.append(_keep_gallery_item(image))
                 geninfo["infotexts"][gallery_index + 1 : gallery_index + 1] = processed.infotexts
             else:
                 geninfo["infotexts"][gallery_index : gallery_index + 1] = processed.infotexts
             new_gallery.extend(processed.images)
         else:
-            fake_image = Image.new(mode="RGB", size=(1, 1))
-            fake_image.already_saved_as = image["name"].rsplit("?", 1)[0]
-            new_gallery.append(fake_image)
+            new_gallery.append(_keep_gallery_item(image))
 
     return (
         new_gallery,
@@ -100,7 +118,21 @@ def _run_upscale_with_resolved(
     )
 
 
+def _normalize_gallery_index(gallery_index, generation_info, gallery_len: int) -> int:
+    """Mirror reForge (2026-12) txt2img_upscale_function: Gradio may pass the index as str; -1 = first image."""
+    index = int(gallery_index)
+    if index < 0:
+        try:
+            geninfo = json.loads(generation_info) if isinstance(generation_info, str) else dict(generation_info or {})
+            first = int(geninfo.get("index_of_first_image", 0))
+        except (TypeError, ValueError):
+            first = 0
+        index = first if 0 <= first < gallery_len else 0
+    return index
+
+
 def _patched_txt2img_upscale_function(id_task, request, gallery, gallery_index, generation_info, *args):
+    gallery_index = _normalize_gallery_index(gallery_index, generation_info, len(gallery or []))
     new_args, resolved = prepare_upscale_args(generation_info, gallery_index, args)
     if resolved is None:
         logger.warning(
