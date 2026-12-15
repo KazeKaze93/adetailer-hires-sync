@@ -20,7 +20,7 @@ _EXT_ROOT = Path(__file__).resolve().parent.parent
 if str(_EXT_ROOT) not in sys.path:
     sys.path.insert(0, str(_EXT_ROOT))
 
-from prompt_resolve import prepare_upscale_args  # noqa: E402
+from prompt_resolve import parse_gallery_indices, prepare_upscale_args  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -131,7 +131,63 @@ def _normalize_gallery_index(gallery_index, generation_info, gallery_len: int) -
     return index
 
 
+def _run_upscale_queue(id_task, request, gallery, indices, generation_info, args):
+    """✨ on several selected images in one request, one after another on the server.
+
+    The browser used to click ✨ once per image, and a hidden tab stops sending
+    those clicks; here the whole selection runs without the page.
+    """
+    import modules.shared as shared
+
+    gallery = list(gallery or [])
+    try:
+        geninfo = json.loads(generation_info) if isinstance(generation_info, str) else dict(generation_info or {})
+        first = int(geninfo.get("index_of_first_image", 0))
+    except (TypeError, ValueError):
+        first = 0
+    # Slots before index_of_first_image are the grid / control images: never upscaled.
+    indices = [i for i in indices if first <= i < len(gallery)]
+    assert indices, "No selected image to upscale"
+
+    shared.state.job_count = len(indices)
+    current_gallery = gallery
+    current_info = generation_info
+    html_info = ""
+    html_comments = ""
+    offset = 0
+    done = 0
+    for original_index in indices:
+        if shared.state.interrupted:
+            break
+        if shared.state.skipped:
+            shared.state.skipped = False
+        position = original_index + offset
+        # Prompts and seeds come from the batch as generated: index = original slot.
+        new_args, resolved = prepare_upscale_args(generation_info, original_index, args)
+        if resolved is None:
+            logger.warning(
+                "[adetailer-hires-sync] no expanded prompt for gallery index %d; "
+                "using the prompt field and the image's infotext seed",
+                original_index,
+            )
+        before = len(current_gallery)
+        current_gallery, current_info, html_info, html_comments = _run_upscale_with_resolved(
+            id_task, request, current_gallery, position, current_info, new_args, resolved
+        )
+        # Later slots move by however much the gallery grew (results inserted
+        # after the original, or replacing it).
+        offset += len(current_gallery) - before
+        done += 1
+        logger.info("[adetailer-hires-sync] ✨ queue: %d of %d done (gallery index %d)", done, len(indices), original_index)
+
+    return current_gallery, current_info, html_info, html_comments
+
+
 def _patched_txt2img_upscale_function(id_task, request, gallery, gallery_index, generation_info, *args):
+    indices = parse_gallery_indices(gallery_index)
+    if indices is not None and len(indices) > 1:
+        return _run_upscale_queue(id_task, request, gallery, indices, generation_info, args)
+
     gallery_index = _normalize_gallery_index(gallery_index, generation_info, len(gallery or []))
     new_args, resolved = prepare_upscale_args(generation_info, gallery_index, args)
     if resolved is None:

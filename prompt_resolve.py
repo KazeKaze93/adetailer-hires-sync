@@ -149,6 +149,36 @@ def apply_resolved_to_args(
     return out
 
 
+def parse_gallery_indices(value: Any) -> list[int] | None:
+    """Gallery index sent by ✨: one index (int or "3") or several ("1,2,3").
+
+    One index comes back as a one-item list, unchanged (-1 included: the caller
+    maps it to the first image). Several come back sorted, without repeats or
+    negatives. Anything unreadable → None.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return [value]
+    if isinstance(value, float):
+        return [int(value)] if value.is_integer() else None
+    if not isinstance(value, str):
+        return None
+    parts = [part.strip() for part in value.split(",") if part.strip()]
+    if not parts:
+        return None
+    numbers = []
+    for part in parts:
+        try:
+            numbers.append(int(part))
+        except ValueError:
+            return None
+    if len(numbers) == 1:
+        return numbers
+    several = sorted({n for n in numbers if n >= 0})
+    return several or None
+
+
 def list_lora_names(prompt: str) -> list[str]:
     """Ordered unique LoRA names referenced in a prompt string."""
     seen: set[str] = set()

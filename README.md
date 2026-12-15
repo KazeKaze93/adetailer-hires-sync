@@ -26,7 +26,7 @@ After each batch, the script injects small circular checkboxes (**class `adhc-se
 **✨ behavior:**
 
 - **No checkboxes ticked**, or **only one thumbnail** in the strip — same as above (single hires pass on whatever is currently selected).
-- **One or more checkboxes ticked** and **two or more thumbnails** — builds a sorted queue of indices, then runs hires **sequentially**: select thumbnail → enable ADetailer if needed → ✨ → wait for completion → next item. Queue mode uses programmatic ✨ clicks guarded so the handler does not re-enter. After the queue finishes, injected checkboxes are removed and the selection list resets.
+- **One or more checkboxes ticked** and **two or more thumbnails** — enables ADetailer if needed and sends **one** ✨ request carrying all ticked indices (`"1,2,3"` in place of the single gallery index). The server runs hires on them one after another and returns the whole gallery at once, so the queue keeps going when the browser tab is hidden or covered (Chrome stops a hidden tab from sending per-image clicks). Grid/control slots are skipped, Interrupt stops the rest of the queue, Skip skips only the current image. After the run, injected checkboxes are removed and the selection list resets.
 
 During active generation (`#txt2img_interrupt` visible), gallery `MutationObserver` updates do not touch the DOM (debounced reinjection otherwise).
 
@@ -49,13 +49,13 @@ Clone or download this repo into your `extensions/` folder, then restart the Web
 
 ## How it works
 
-Frontend (`javascript/adetailer_hires_sync.js`, ES5): manages the ADetailer checkbox around `#txt2img_upscale` (✨), gallery multi-select queue, and completion via `#txt2img_interrupt`.
+Frontend (`javascript/adetailer_hires_sync.js`, ES5): manages the ADetailer checkbox around `#txt2img_upscale` (✨), gallery multi-select (ticked indices go to the server in one ✨ request via a wrapper around `submit_txt2img_upscale`), and completion via `#txt2img_interrupt`.
 
-Backend (`scripts/adetailer_hires_sync.py` + `prompt_resolve.py`): patches `modules.txt2img.txt2img_upscale_function` so the second pass uses the selected image's expanded `all_prompts[k]` / `all_negative_prompts[k]` (and seeds) from `generation_info`, instead of re-reading the wildcard template from the prompt field. Empty ADetailer `ad_prompt` then inherits the same expanded `p.prompt`. If `generation_info` is missing/empty or the gallery index is out of range, stock behaviour is kept and a warning is logged.
+Backend (`scripts/adetailer_hires_sync.py` + `prompt_resolve.py`): runs a multi-index ✨ request as a server-side queue (each image with its own expanded prompt and seed), and patches `modules.txt2img.txt2img_upscale_function` so the second pass uses the selected image's expanded `all_prompts[k]` / `all_negative_prompts[k]` (and seeds) from `generation_info`, instead of re-reading the wildcard template from the prompt field. Empty ADetailer `ad_prompt` then inherits the same expanded `p.prompt`. If `generation_info` is missing/empty or the gallery index is out of range, stock behaviour is kept and a warning is logged.
 
-- **`#txt2img_upscale`** (✨): click handler enables ADetailer when unchecked (tracks `autoEnabledByScript`), arms completion observer, or starts multi-thumb queue processing when applicable.
+- **`#txt2img_upscale`** (✨): click handler enables ADetailer when unchecked (tracks `autoEnabledByScript`), arms completion observer; with ticked thumbnails it also puts their indices into the ✨ request.
 - **`[id*="adetailer"] input[type="checkbox"]`**: ADetailer enable toggle (clicked only when the script decides to turn it on for hires).
-- **`#txt2img_interrupt`**: `MutationObserver` on the `style` attribute — when `display` goes from visible generation state to `none` while `autoEnabledByScript` is true, completion runs (toggle ADetailer off, disconnect observer; if a queue is active, schedule the next item after a short delay).
+- **`#txt2img_interrupt`**: `MutationObserver` on the `style` attribute — when `display` goes from visible generation state to `none` while `autoEnabledByScript` is true, completion runs (toggle ADetailer off, disconnect observer; after a multi-image run, clear the ticked checkboxes).
 - **`#txt2img_gallery`**: `MutationObserver` (debounced) reinjects thumbnail checkboxes after gallery DOM updates; injects one-off `#adhc-sel-styles` into `document.head` for checkbox appearance.
 
 ## Troubleshooting
