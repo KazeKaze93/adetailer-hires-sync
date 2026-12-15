@@ -8,6 +8,7 @@ var selectedIndices = [];
 // runs them one after another (a hidden tab cannot click ✨ per image).
 var pendingUpscaleIndices = null;
 var multiUpscaleActive = false;
+var infoBeforeUpscale = null;
 var internalUpscaleClick = false;
 
 var ADH_SEL_CLASS = "adhc-sel";
@@ -290,7 +291,37 @@ function handleGenerationComplete() {
     multiUpscaleActive = false;
     hideQueueBadge();
     clearGallerySelection();
+    refreshViewedInfotext(infoBeforeUpscale);
+    infoBeforeUpscale = null;
   }
+}
+
+function readGenerationInfo() {
+  var root = gradioApp();
+  var box = root ? root.querySelector("#generation_info_txt2img textarea") : null;
+  return box ? box.value : null;
+}
+
+// After a run on ticked images the viewer may still show an image that was
+// not upscaled, while reForge puts the run's infotext under it. Once the new
+// generation info has arrived, reForge's own hidden button reloads the text
+// of the image that is actually shown.
+function refreshViewedInfotext(previousInfo) {
+  var tries = 0;
+  function tick() {
+    var root = gradioApp();
+    var button = root ? root.querySelector("#txt2img_generation_info_button") : null;
+    if (!button) {
+      return;
+    }
+    if (previousInfo !== null && readGenerationInfo() === previousInfo && tries < 40) {
+      tries += 1;
+      setTimeout(tick, 250);
+      return;
+    }
+    button.click();
+  }
+  tick();
 }
 
 function armInterruptObserver() {
@@ -447,6 +478,7 @@ function handleHiresClick(ev, hiresButton) {
     } else {
       pendingUpscaleIndices = sorted;
       multiUpscaleActive = true;
+      infoBeforeUpscale = readGenerationInfo();
       showQueueBadge(sorted.length);
     }
   }
