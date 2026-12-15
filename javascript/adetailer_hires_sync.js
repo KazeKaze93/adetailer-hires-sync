@@ -4,9 +4,10 @@ var galleryObserver = null;
 var galleryDebounceTimer = null;
 var galleryInjecting = false;
 var selectedIndices = [];
-var processingQueue = [];
-var isProcessingQueue = false;
-var adEnabledBeforeQueue = null;
+// Indices for the next ✨ request: sent to the server in one request, which
+// runs them one after another (a hidden tab cannot click ✨ per image).
+var pendingUpscaleIndices = null;
+var multiUpscaleActive = false;
 var internalUpscaleClick = false;
 
 var ADH_SEL_CLASS = "adhc-sel";
@@ -185,7 +186,7 @@ function setupGalleryObserver(gallery) {
   }
 
   galleryObserver = new MutationObserver(function () {
-    if (isProcessingQueue) {
+    if (multiUpscaleActive) {
       return;
     }
 
@@ -209,29 +210,7 @@ function setupGalleryObserver(gallery) {
   galleryObserver.observe(gallery, { childList: true, subtree: true });
 }
 
-function findThumbBySrc(thumbs, src) {
-  if (!thumbs) return null;
-  var i;
-  for (i = 0; i < thumbs.length; i++) {
-    var img = thumbs[i].querySelector("img");
-    if (img && img.src === src) {
-      return thumbs[i];
-    }
-  }
-  return null;
-}
-
-function restoreAdStateAfterQueue(root) {
-  if (adEnabledBeforeQueue === null) return;
-  if (!root) return;
-  var adCb = root.querySelector('[id*="adetailer"] input[type="checkbox"]');
-  if (adCb && adCb.checked !== adEnabledBeforeQueue) {
-    adCb.click();
-  }
-  adEnabledBeforeQueue = null;
-}
-
-function showQueueBadge(remaining) {
+function showQueueBadge(count) {
   var badge = document.getElementById("adhc-queue-badge");
   if (!badge) {
     badge = document.createElement("span");
@@ -243,7 +222,7 @@ function showQueueBadge(remaining) {
       "box-shadow:0 2px 6px rgba(0,0,0,0.4);";
     document.body.appendChild(badge);
   }
-  badge.textContent = "Hires queue: " + remaining + " left";
+  badge.textContent = "Hires: " + count + " images";
 }
 
 function hideQueueBadge() {
@@ -253,111 +232,42 @@ function hideQueueBadge() {
   }
 }
 
-function simulateClick(el) {
-  if (!el) return;
-  var rect = el.getBoundingClientRect();
-  var opts = {
-    bubbles: true,
-    cancelable: true,
-    view: window,
-    button: 0,
-    buttons: 0,
-    clientX: rect.left + rect.width / 2,
-    clientY: rect.top + rect.height / 2,
-  };
-  try {
-    el.dispatchEvent(new MouseEvent("pointerdown", opts));
-  } catch (e) {}
-  el.dispatchEvent(new MouseEvent("mousedown", opts));
-  try {
-    el.dispatchEvent(new MouseEvent("pointerup", opts));
-  } catch (e) {}
-  el.dispatchEvent(new MouseEvent("mouseup", opts));
-  el.dispatchEvent(new MouseEvent("click", opts));
-}
-
-function processNextInQueue() {
+function clearGallerySelection() {
   var root = gradioApp();
   var gallery = root ? root.querySelector("#txt2img_gallery") : null;
   var clears, c;
-
-  if (processingQueue.length === 0) {
-    isProcessingQueue = false;
-    hideQueueBadge();
-
-    restoreAdStateAfterQueue(root);
-    autoEnabledByScript = false;
-
-    if (gallery) {
-      clears = gallery.querySelectorAll("." + ADH_SEL_CLASS);
-      for (c = 0; c < clears.length; c++) {
-        if (clears[c].parentNode) {
-          clears[c].parentNode.removeChild(clears[c]);
-        }
+  if (gallery) {
+    clears = gallery.querySelectorAll("." + ADH_SEL_CLASS);
+    for (c = 0; c < clears.length; c++) {
+      if (clears[c].parentNode) {
+        clears[c].parentNode.removeChild(clears[c]);
       }
     }
-    selectedIndices = [];
-    return;
   }
+  selectedIndices = [];
+}
 
-  if (!root) {
-    processingQueue = [];
-    isProcessingQueue = false;
-    adEnabledBeforeQueue = null;
-    autoEnabledByScript = false;
-    selectedIndices = [];
-    hideQueueBadge();
-    return;
+// reForge's ✨ request carries the gallery index in res[2]; with a selection
+// it carries "i,j,k" instead and the server runs them in one go.
+function wrapUpscaleSubmitOnce() {
+  if (typeof window.submit_txt2img_upscale !== "function") {
+    return false;
   }
-
-  var item = processingQueue.shift();
-  showQueueBadge(processingQueue.length);
-
-  var thumbs = getGalleryThumbnails(root);
-
-  var thumb = findThumbBySrc(thumbs, item.src);
-
-  if (!thumb) {
-    thumb = thumbs && thumbs[item.idx] ? thumbs[item.idx] : null;
+  if (window.submit_txt2img_upscale._adhcWrapped) {
+    return true;
   }
-
-  if (!thumb) {
-    setTimeout(function () {
-      processNextInQueue();
-    }, 0);
-    return;
-  }
-
-  simulateClick(thumb);
-
-  setTimeout(function () {
-    var currentRoot = gradioApp();
-    if (!currentRoot) {
-      processingQueue = [];
-      isProcessingQueue = false;
-      adEnabledBeforeQueue = null;
-      return;
+  var original = window.submit_txt2img_upscale;
+  var wrapped = function () {
+    var res = original.apply(this, arguments);
+    if (pendingUpscaleIndices && pendingUpscaleIndices.length > 0) {
+      res[2] = pendingUpscaleIndices.join(",");
     }
-
-    var checkbox = currentRoot.querySelector(
-      '[id*="adetailer"] input[type="checkbox"]',
-    );
-    autoEnabledByScript = false;
-
-    if (checkbox && !checkbox.checked) {
-      checkbox.click();
-      autoEnabledByScript = true;
-    }
-
-    armInterruptObserver();
-
-    var upscaleBtn = currentRoot.querySelector("#txt2img_upscale");
-    if (upscaleBtn) {
-      internalUpscaleClick = true;
-      upscaleBtn.click();
-      internalUpscaleClick = false;
-    }
-  }, 400);
+    pendingUpscaleIndices = null;
+    return res;
+  };
+  wrapped._adhcWrapped = true;
+  window.submit_txt2img_upscale = wrapped;
+  return true;
 }
 
 function handleGenerationComplete() {
@@ -376,10 +286,10 @@ function handleGenerationComplete() {
   autoEnabledByScript = false;
   disconnectInterruptObserver();
 
-  if (isProcessingQueue) {
-    setTimeout(function () {
-      processNextInQueue();
-    }, 600);
+  if (multiUpscaleActive) {
+    multiUpscaleActive = false;
+    hideQueueBadge();
+    clearGallerySelection();
   }
 }
 
@@ -415,7 +325,7 @@ function armInterruptObserver() {
   function onMaybeComplete() {
     if (fired) return;
     if (!generationStarted) return;
-    if (autoEnabledByScript || isProcessingQueue) {
+    if (autoEnabledByScript || multiUpscaleActive) {
       fired = true;
       if (pollTimer) {
         clearInterval(pollTimer);
@@ -497,7 +407,7 @@ function handleHiresClick(ev, hiresButton) {
   ev.stopImmediatePropagation();
   ev.preventDefault();
 
-  if (isProcessingQueue) {
+  if (multiUpscaleActive) {
     return;
   }
 
@@ -509,47 +419,40 @@ function handleHiresClick(ev, hiresButton) {
   var thumbs = getGalleryThumbnails(currentRoot);
   var thumbCount = thumbs ? thumbs.length : 0;
 
-  if (selectedIndices.length === 0 || thumbCount <= 1) {
-    var checkbox = currentRoot.querySelector(
-      '[id*="adetailer"] input[type="checkbox"]',
-    );
-    autoEnabledByScript = false;
-    if (checkbox && !checkbox.checked) {
-      checkbox.click();
-      autoEnabledByScript = true;
-    }
-    armInterruptObserver();
-    internalUpscaleClick = true;
-    hiresButton.click();
-    internalUpscaleClick = false;
-    return;
-  }
-
-  var sorted = selectedIndices.slice().sort(function (a, b) {
-    return a - b;
-  });
-  var queueItems = [];
-  var i, t, img;
-  for (i = 0; i < sorted.length; i++) {
-    t = thumbs[sorted[i]];
-    img = t ? t.querySelector("img") : null;
-    if (img && img.src) {
-      queueItems.push({ src: img.src, idx: sorted[i] });
+  var sorted = [];
+  var i;
+  if (thumbCount > 1) {
+    sorted = selectedIndices.slice().sort(function (a, b) {
+      return a - b;
+    });
+    for (i = sorted.length - 1; i >= 0; i--) {
+      if (sorted[i] < 0 || sorted[i] >= thumbCount) {
+        sorted.splice(i, 1);
+      }
     }
   }
 
-  if (queueItems.length === 0) {
-    return;
-  }
-
-  var adCb = currentRoot.querySelector(
+  var checkbox = currentRoot.querySelector(
     '[id*="adetailer"] input[type="checkbox"]',
   );
-  adEnabledBeforeQueue = adCb ? adCb.checked : false;
+  autoEnabledByScript = false;
+  if (checkbox && !checkbox.checked) {
+    checkbox.click();
+    autoEnabledByScript = true;
+  }
 
-  processingQueue = queueItems;
-  isProcessingQueue = true;
-  showQueueBadge(queueItems.length);
-  selectedIndices = [];
-  processNextInQueue();
+  if (sorted.length > 0) {
+    if (!wrapUpscaleSubmitOnce()) {
+      console.warn("[adetailer-hires-sync] submit_txt2img_upscale not found; running ✨ on the viewed image only");
+    } else {
+      pendingUpscaleIndices = sorted;
+      multiUpscaleActive = true;
+      showQueueBadge(sorted.length);
+    }
+  }
+
+  armInterruptObserver();
+  internalUpscaleClick = true;
+  hiresButton.click();
+  internalUpscaleClick = false;
 }

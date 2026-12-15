@@ -13,6 +13,7 @@ if str(ROOT) not in sys.path:
 from prompt_resolve import (  # noqa: E402
     apply_resolved_to_args,
     list_lora_names,
+    parse_gallery_indices,
     parse_generation_info,
     prepare_upscale_args,
     prompt_index_for_gallery,
@@ -148,6 +149,42 @@ class ArgsSubstitutionTests(unittest.TestCase):
         out, resolved = prepare_upscale_args("", 0, args)
         self.assertIsNone(resolved)
         self.assertEqual(out, ["template", "neg"])
+
+
+class GalleryIndicesTests(unittest.TestCase):
+    def test_single_int_kept_as_is(self):
+        self.assertEqual(parse_gallery_indices(3), [3])
+        self.assertEqual(parse_gallery_indices(0), [0])
+        self.assertEqual(parse_gallery_indices(-1), [-1])
+
+    def test_single_string(self):
+        self.assertEqual(parse_gallery_indices("2"), [2])
+        self.assertEqual(parse_gallery_indices(" -1 "), [-1])
+
+    def test_integral_float(self):
+        self.assertEqual(parse_gallery_indices(2.0), [2])
+        self.assertIsNone(parse_gallery_indices(2.5))
+
+    def test_several_sorted_unique(self):
+        self.assertEqual(parse_gallery_indices("3,1,2"), [1, 2, 3])
+        self.assertEqual(parse_gallery_indices("2,2,1,2"), [1, 2])
+        self.assertEqual(parse_gallery_indices(" 4 , 0 "), [0, 4])
+
+    def test_several_drop_negatives(self):
+        self.assertEqual(parse_gallery_indices("-1,2,5"), [2, 5])
+        self.assertIsNone(parse_gallery_indices("-1,-2"))
+
+    def test_empty_parts_ignored(self):
+        self.assertEqual(parse_gallery_indices("1,,3,"), [1, 3])
+
+    def test_unreadable(self):
+        self.assertIsNone(parse_gallery_indices(""))
+        self.assertIsNone(parse_gallery_indices(" , "))
+        self.assertIsNone(parse_gallery_indices("a,b"))
+        self.assertIsNone(parse_gallery_indices("1,x"))
+        self.assertIsNone(parse_gallery_indices(None))
+        self.assertIsNone(parse_gallery_indices(True))
+        self.assertIsNone(parse_gallery_indices([1, 2]))
 
 
 class LoraListTests(unittest.TestCase):
